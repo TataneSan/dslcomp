@@ -2,6 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 use dslc::codegen::{emit, Target};
+use dslc::optimizer::optimize;
 use dslc::parser::parse_program;
 use dslc::semantic::validate;
 
@@ -91,8 +92,9 @@ fn build_command(args: &[String]) -> Result<(), String> {
 
     let source = std::fs::read_to_string(&input)
         .map_err(|e| format!("failed to read {}: {e}", input.display()))?;
-    let program = parse_program(&source).map_err(format_diagnostics)?;
+    let mut program = parse_program(&source).map_err(format_diagnostics)?;
     validate(&program).map_err(format_diagnostics)?;
+    optimize(&mut program);
 
     let files = emit(&program, target, &out)?;
     println!("generated files:");
