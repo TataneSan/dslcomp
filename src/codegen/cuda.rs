@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use crate::ast::Program;
+use crate::ir::{IndexExpr, IrBinOp, IrExpr, IrProgram};
 
-pub fn emit(program: &Program, out_dir: &Path) -> Result<Vec<String>, String> {
-    if program.sim.dim != 2 && program.sim.dim != 3 {
+pub fn emit(ir: &IrProgram, out_dir: &Path) -> Result<Vec<String>, String> {
+    if ir.sim.dim != 2 && ir.sim.dim != 3 {
         return Err("CUDA backend currently supports only 2D/3D simulations".to_string());
     }
 
@@ -12,34 +12,40 @@ pub fn emit(program: &Program, out_dir: &Path) -> Result<Vec<String>, String> {
 
     code.push_str("struct Params {\n");
     code.push_str("  unsigned int nx;\n  unsigned int ny;\n");
-    if program.sim.dim == 3 {
+    if ir.sim.dim == 3 {
         code.push_str("  unsigned int nz;\n");
     }
     code.push_str("  float dt;\n};\n\n");
 
-    if program.sim.dim == 2 {
+    code.push_str("__device__ __forceinline__ unsigned int clampi(int v, int lo, int hi) {\n");
+    code.push_str("  return static_cast<unsigned int>(min(max(v, lo), hi));\n}\n\n");
+
+    if ir.sim.dim == 2 {
         code.push_str("__device__ __forceinline__ unsigned int idx2(unsigned int x, unsigned int y, const Params& p) { return y * p.nx + x; }\n\n");
     } else {
         code.push_str("__device__ __forceinline__ unsigned int idx3(unsigned int x, unsigned int y, unsigned int z, const Params& p) { return (z * p.ny + y) * p.nx + x; }\n\n");
     }
 
-    for field in &program.fields {
-        if program.sim.dim == 2 {
+    for field in &ir.fields {
+        let ty = field.scalar.as_cuda();
+        if ir.sim.dim == 2 {
             code.push_str(&format!(
-                "__device__ float laplacian_{name}(const float* data, unsigned int x, unsigned int y, const Params& p) {{\n  int xi = static_cast<int>(x);\n  int yi = static_cast<int>(y);\n  unsigned int xm = static_cast<unsigned int>(max(0, xi - 1));\n  unsigned int xp = static_cast<unsigned int>(min(static_cast<int>(p.nx) - 1, xi + 1));\n  unsigned int ym = static_cast<unsigned int>(max(0, yi - 1));\n  unsigned int yp = static_cast<unsigned int>(min(static_cast<int>(p.ny) - 1, yi + 1));\n\n  float c = data[idx2(x, y, p)];\n  float l = data[idx2(xm, y, p)];\n  float r = data[idx2(xp, y, p)];\n  float d = data[idx2(x, ym, p)];\n  float u = data[idx2(x, yp, p)];\n  return l + r + d + u - 4.0f * c;\n}}\n\n",
-                name = field.name
+                "__device__ {ty} laplacian_{name}(const {ty}* data, unsigned int x, unsigned int y, const Params& p) {{\n  int xi = static_cast<int>(x);\n  int yi = static_cast<int>(y);\n  unsigned int xm = clampi(xi - 1, 0, static_cast<int>(p.nx) - 1);\n  unsigned int xp = clampi(xi + 1, 0, static_cast<int>(p.nx) - 1);\n  unsigned int ym = clampi(yi - 1, 0, static_cast<int>(p.ny) - 1);\n  unsigned int yp = clampi(yi + 1, 0, static_cast<int>(p.ny) - 1);\n\n  {ty} c = data[idx2(x, y, p)];\n  {ty} l = data[idx2(xm, y, p)];\n  {ty} r = data[idx2(xp, y, p)];\n  {ty} d = data[idx2(x, ym, p)];\n  {ty} u = data[idx2(x, yp, p)];\n  return l + r + d + u - {four} * c;\n}}\n\n",
+                name = field.name,
+                four = literal_for_cuda(4.0, ty)
             ));
         } else {
             code.push_str(&format!(
-                "__device__ float laplacian_{name}(const float* data, unsigned int x, unsigned int y, unsigned int z, const Params& p) {{\n  int xi = static_cast<int>(x);\n  int yi = static_cast<int>(y);\n  int zi = static_cast<int>(z);\n  unsigned int xm = static_cast<unsigned int>(max(0, xi - 1));\n  unsigned int xp = static_cast<unsigned int>(min(static_cast<int>(p.nx) - 1, xi + 1));\n  unsigned int ym = static_cast<unsigned int>(max(0, yi - 1));\n  unsigned int yp = static_cast<unsigned int>(min(static_cast<int>(p.ny) - 1, yi + 1));\n  unsigned int zm = static_cast<unsigned int>(max(0, zi - 1));\n  unsigned int zp = static_cast<unsigned int>(min(static_cast<int>(p.nz) - 1, zi + 1));\n\n  float c = data[idx3(x, y, z, p)];\n  float x0 = data[idx3(xm, y, z, p)];\n  float x1 = data[idx3(xp, y, z, p)];\n  float y0 = data[idx3(x, ym, z, p)];\n  float y1 = data[idx3(x, yp, z, p)];\n  float z0 = data[idx3(x, y, zm, p)];\n  float z1 = data[idx3(x, y, zp, p)];\n  return x0 + x1 + y0 + y1 + z0 + z1 - 6.0f * c;\n}}\n\n",
-                name = field.name
+                "__device__ {ty} laplacian_{name}(const {ty}* data, unsigned int x, unsigned int y, unsigned int z, const Params& p) {{\n  int xi = static_cast<int>(x);\n  int yi = static_cast<int>(y);\n  int zi = static_cast<int>(z);\n  unsigned int xm = clampi(xi - 1, 0, static_cast<int>(p.nx) - 1);\n  unsigned int xp = clampi(xi + 1, 0, static_cast<int>(p.nx) - 1);\n  unsigned int ym = clampi(yi - 1, 0, static_cast<int>(p.ny) - 1);\n  unsigned int yp = clampi(yi + 1, 0, static_cast<int>(p.ny) - 1);\n  unsigned int zm = clampi(zi - 1, 0, static_cast<int>(p.nz) - 1);\n  unsigned int zp = clampi(zi + 1, 0, static_cast<int>(p.nz) - 1);\n\n  {ty} c = data[idx3(x, y, z, p)];\n  {ty} x0 = data[idx3(xm, y, z, p)];\n  {ty} x1 = data[idx3(xp, y, z, p)];\n  {ty} y0 = data[idx3(x, ym, z, p)];\n  {ty} y1 = data[idx3(x, yp, z, p)];\n  {ty} z0 = data[idx3(x, y, zm, p)];\n  {ty} z1 = data[idx3(x, y, zp, p)];\n  return x0 + x1 + y0 + y1 + z0 + z1 - {six} * c;\n}}\n\n",
+                name = field.name,
+                six = literal_for_cuda(6.0, ty)
             ));
         }
     }
 
-    for step in &program.steps {
+    for step in &ir.kernels {
         code.push_str(&format!("__global__ void step_{}(", step.name));
-        for (idx, field) in program.fields.iter().enumerate() {
+        for (idx, field) in ir.fields.iter().enumerate() {
             if idx > 0 {
                 code.push_str(", ");
             }
@@ -47,15 +53,23 @@ pub fn emit(program: &Program, out_dir: &Path) -> Result<Vec<String>, String> {
         }
         code.push_str(", Params params) {\n");
 
-        if program.sim.dim == 2 {
-            code.push_str("  unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;\n  unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;\n  if (x >= params.nx || y >= params.ny) { return; }\n  unsigned int idx = idx2(x, y, params);\n\n");
+        if ir.sim.dim == 2 {
+            code.push_str("  unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;\n  unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;\n  if (x >= params.nx || y >= params.ny) { return; }\n\n");
         } else {
-            code.push_str("  unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;\n  unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;\n  unsigned int z = blockIdx.z * blockDim.z + threadIdx.z;\n  if (x >= params.nx || y >= params.ny || z >= params.nz) { return; }\n  unsigned int idx = idx3(x, y, z, params);\n\n");
+            code.push_str("  unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;\n  unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;\n  unsigned int z = blockIdx.z * blockDim.z + threadIdx.z;\n  if (x >= params.nx || y >= params.ny || z >= params.nz) { return; }\n\n");
         }
 
-        for assign in &step.assignments {
-            let rhs = rewrite_expression(program, &assign.rhs);
-            code.push_str(&format!("  {}[idx] = {};\n", assign.lhs_field, rhs));
+        for (idx, op) in step.ops.iter().enumerate() {
+            let out_idx = format!("out_idx_{idx}");
+            code.push_str(&format!(
+                "  unsigned int {out_idx} = {};\n",
+                render_index_expr(&op.dst_indices, ir)
+            ));
+            code.push_str(&format!(
+                "  {}[{out_idx}] = {};\n",
+                op.dst_field,
+                render_expr(&op.expr, ir)
+            ));
         }
 
         code.push_str("}\n\n");
@@ -79,43 +93,91 @@ pub fn emit(program: &Program, out_dir: &Path) -> Result<Vec<String>, String> {
     ])
 }
 
-fn rewrite_expression(program: &Program, expr: &str) -> String {
-    let mut out = expr.to_string();
-
-    for constant in &program.consts {
-        out = replace_ident(&out, &constant.name, &float_literal(constant.value));
-    }
-    out = replace_ident(&out, "dt", "params.dt");
-
-    if program.sim.dim == 2 {
-        out = out.replace("[x, y]", "[idx]").replace("[x,y]", "[idx]");
-
-        for field in &program.fields {
-            let lap_a = format!("laplacian({})[idx]", field.name);
-            let lap_b = format!("laplacian({}) [idx]", field.name);
-            let replacement = format!("laplacian_{}({}, x, y, params)", field.name, field.name);
-            out = out.replace(&lap_a, &replacement);
-            out = out.replace(&lap_b, &replacement);
+fn render_expr(expr: &IrExpr, ir: &IrProgram) -> String {
+    match expr {
+        IrExpr::Const(v) => float_literal_cuda(*v),
+        IrExpr::Dt => "params.dt".to_string(),
+        IrExpr::Field { field, indices } => {
+            format!("{}[{}]", field, render_index_expr(indices, ir))
         }
-    } else {
-        out = out
-            .replace("[x, y, z]", "[idx]")
-            .replace("[x,y,z]", "[idx]");
-
-        for field in &program.fields {
-            let lap_a = format!("laplacian({})[idx]", field.name);
-            let lap_b = format!("laplacian({}) [idx]", field.name);
-            let replacement =
-                format!("laplacian_{}({}, x, y, z, params)", field.name, field.name);
-            out = out.replace(&lap_a, &replacement);
-            out = out.replace(&lap_b, &replacement);
+        IrExpr::Laplacian { field, indices } => {
+            let coords = indices
+                .iter()
+                .enumerate()
+                .map(|(axis, idx)| render_coord_expr(idx, axis, ir))
+                .collect::<Vec<_>>();
+            format!("laplacian_{}({}, params)", field, coords.join(", "))
+        }
+        IrExpr::UnaryMinus(inner) => format!("(-{})", render_expr(inner, ir)),
+        IrExpr::Binary { op, left, right } => format!(
+            "({} {} {})",
+            render_expr(left, ir),
+            render_bin_op(*op),
+            render_expr(right, ir)
+        ),
+        IrExpr::Call { name, args } => {
+            let args = args
+                .iter()
+                .map(|arg| render_expr(arg, ir))
+                .collect::<Vec<_>>();
+            format!("{}({})", name, args.join(", "))
         }
     }
-
-    out
 }
 
-fn float_literal(value: f64) -> String {
+fn render_index_expr(indices: &[IndexExpr], ir: &IrProgram) -> String {
+    let coords = indices
+        .iter()
+        .enumerate()
+        .map(|(axis, idx)| render_coord_expr(idx, axis, ir))
+        .collect::<Vec<_>>();
+
+    if ir.sim.dim == 2 {
+        format!("idx2({}, {}, params)", coords[0], coords[1])
+    } else {
+        format!("idx3({}, {}, {}, params)", coords[0], coords[1], coords[2])
+    }
+}
+
+fn render_coord_expr(index: &IndexExpr, axis: usize, ir: &IrProgram) -> String {
+    let axis_extent = axis_param_cuda(axis, ir.sim.dim);
+    match index {
+        IndexExpr::Coord(name) => name.clone(),
+        IndexExpr::Offset { coord, delta } => {
+            if *delta >= 0 {
+                format!("clampi(static_cast<int>({coord}) + {delta}, 0, {axis_extent})")
+            } else {
+                format!(
+                    "clampi(static_cast<int>({coord}) - {}, 0, {axis_extent})",
+                    -delta
+                )
+            }
+        }
+        IndexExpr::Const(value) => format!("clampi({value}, 0, {axis_extent})"),
+    }
+}
+
+fn axis_param_cuda(axis: usize, dim: usize) -> &'static str {
+    match (dim, axis) {
+        (2, 0) => "static_cast<int>(params.nx) - 1",
+        (2, 1) => "static_cast<int>(params.ny) - 1",
+        (3, 0) => "static_cast<int>(params.nx) - 1",
+        (3, 1) => "static_cast<int>(params.ny) - 1",
+        (3, 2) => "static_cast<int>(params.nz) - 1",
+        _ => "static_cast<int>(params.nx) - 1",
+    }
+}
+
+fn render_bin_op(op: IrBinOp) -> &'static str {
+    match op {
+        IrBinOp::Add => "+",
+        IrBinOp::Sub => "-",
+        IrBinOp::Mul => "*",
+        IrBinOp::Div => "/",
+    }
+}
+
+fn float_literal_cuda(value: f64) -> String {
     let mut txt = format!("{value}");
     if !txt.contains('.') {
         txt.push_str(".0");
@@ -126,39 +188,13 @@ fn float_literal(value: f64) -> String {
     txt
 }
 
-fn replace_ident(input: &str, ident: &str, replacement: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if !is_ident_start(chars[i]) {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-
-        let start = i;
-        i += 1;
-        while i < chars.len() && is_ident_continue(chars[i]) {
-            i += 1;
-        }
-        let token: String = chars[start..i].iter().collect();
-
-        if token == ident {
-            out.push_str(replacement);
-        } else {
-            out.push_str(&token);
-        }
+fn literal_for_cuda(value: f64, ty: &str) -> String {
+    let mut txt = format!("{value}");
+    if !txt.contains('.') {
+        txt.push_str(".0");
     }
-
-    out
-}
-
-fn is_ident_start(c: char) -> bool {
-    c == '_' || c.is_ascii_alphabetic()
-}
-
-fn is_ident_continue(c: char) -> bool {
-    c == '_' || c.is_ascii_alphanumeric()
+    if ty == "float" {
+        txt.push('f');
+    }
+    txt
 }

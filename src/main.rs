@@ -2,7 +2,9 @@ use std::env;
 use std::path::PathBuf;
 
 use dslc::codegen::{emit, Target};
-use dslc::optimizer::optimize;
+use dslc::ir_optimizer;
+use dslc::lowering::lower;
+use dslc::optimizer;
 use dslc::parser::parse_program;
 use dslc::semantic::validate;
 
@@ -36,9 +38,25 @@ fn run() -> Result<(), String> {
             }
             let source = std::fs::read_to_string(&args[2])
                 .map_err(|e| format!("failed to read {}: {e}", args[2]))?;
-            let program = parse_program(&source).map_err(format_diagnostics)?;
+            let mut program = parse_program(&source).map_err(format_diagnostics)?;
             validate(&program).map_err(format_diagnostics)?;
-            println!("OK: semantic checks passed");
+            optimizer::optimize(&mut program);
+            lower(&program).map_err(format_diagnostics)?;
+            println!("OK: semantic and lowering checks passed");
+            Ok(())
+        }
+        "ir" => {
+            if args.len() != 3 {
+                return Err("usage: dslc ir <input.dsl>".to_string());
+            }
+            let source = std::fs::read_to_string(&args[2])
+                .map_err(|e| format!("failed to read {}: {e}", args[2]))?;
+            let mut program = parse_program(&source).map_err(format_diagnostics)?;
+            validate(&program).map_err(format_diagnostics)?;
+            optimizer::optimize(&mut program);
+            let mut ir = lower(&program).map_err(format_diagnostics)?;
+            ir_optimizer::optimize(&mut ir);
+            println!("{:#?}", ir);
             Ok(())
         }
         "build" => build_command(&args[2..]),
@@ -94,9 +112,12 @@ fn build_command(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", input.display()))?;
     let mut program = parse_program(&source).map_err(format_diagnostics)?;
     validate(&program).map_err(format_diagnostics)?;
-    optimize(&mut program);
+    optimizer::optimize(&mut program);
 
-    let files = emit(&program, target, &out)?;
+    let mut ir = lower(&program).map_err(format_diagnostics)?;
+    ir_optimizer::optimize(&mut ir);
+
+    let files = emit(&ir, target, &out)?;
     println!("generated files:");
     for file in files {
         println!("- {file}");
@@ -113,5 +134,5 @@ fn format_diagnostics(diags: Vec<dslc::diagnostic::Diagnostic>) -> String {
 }
 
 fn usage() -> String {
-    "usage:\n  dslc parse <input.dsl>\n  dslc check <input.dsl>\n  dslc build --target <webgpu|cuda> --input <input.dsl> --out <dir>".to_string()
+    "usage:\n  dslc parse <input.dsl>\n  dslc check <input.dsl>\n  dslc ir <input.dsl>\n  dslc build --target <webgpu|cuda> --input <input.dsl> --out <dir>".to_string()
 }

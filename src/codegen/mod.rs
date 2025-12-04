@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::ast::Program;
+use crate::ir::IrProgram;
 
 pub mod cuda;
 pub mod wgsl;
@@ -21,13 +21,13 @@ impl Target {
     }
 }
 
-pub fn emit(program: &Program, target: Target, out_dir: &Path) -> Result<Vec<String>, String> {
+pub fn emit(ir: &IrProgram, target: Target, out_dir: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create output directory {}: {e}", out_dir.display()))?;
 
     match target {
-        Target::WebGpu => wgsl::emit(program, out_dir),
-        Target::Cuda => cuda::emit(program, out_dir),
+        Target::WebGpu => wgsl::emit(ir, out_dir),
+        Target::Cuda => cuda::emit(ir, out_dir),
     }
 }
 
@@ -35,7 +35,11 @@ pub fn emit(program: &Program, target: Target, out_dir: &Path) -> Result<Vec<Str
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use crate::{parser::parse_program, semantic::validate};
+    use crate::{
+        lowering::lower,
+        parser::parse_program,
+        semantic::validate,
+    };
 
     use super::{emit, Target};
 
@@ -64,6 +68,7 @@ step evolve {
     fn generates_webgpu_and_cuda_outputs() {
         let program = parse_program(SAMPLE).expect("parse should pass");
         validate(&program).expect("validation should pass");
+        let ir = lower(&program).expect("lowering should pass");
 
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -73,8 +78,8 @@ step evolve {
         let wgsl_out = std::env::temp_dir().join(format!("dslc-wgsl-{suffix}"));
         let cuda_out = std::env::temp_dir().join(format!("dslc-cuda-{suffix}"));
 
-        let wgsl_files = emit(&program, Target::WebGpu, &wgsl_out).expect("wgsl emit should pass");
-        let cuda_files = emit(&program, Target::Cuda, &cuda_out).expect("cuda emit should pass");
+        let wgsl_files = emit(&ir, Target::WebGpu, &wgsl_out).expect("wgsl emit should pass");
+        let cuda_files = emit(&ir, Target::Cuda, &cuda_out).expect("cuda emit should pass");
 
         assert_eq!(wgsl_files.len(), 2);
         assert_eq!(cuda_files.len(), 2);

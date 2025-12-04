@@ -1,6 +1,10 @@
 pub mod ast;
 pub mod codegen;
 pub mod diagnostic;
+pub mod expr;
+pub mod ir;
+pub mod ir_optimizer;
+pub mod lowering;
 pub mod optimizer;
 pub mod parser;
 pub mod semantic;
